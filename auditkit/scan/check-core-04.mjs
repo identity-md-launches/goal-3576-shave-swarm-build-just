@@ -26,9 +26,16 @@ const packs = join(temp, 'packs');
 await mkdir(project, { recursive: true });
 try {
   // Production default discovery must not import test modules from any shipped pack.
-  const defaults = cli(repo);
+  const defaultsDir = join(temp, 'defaults');
+  await mkdir(defaultsDir);
+  await writeFile(join(defaultsDir, 'a.sol'), 'contract A { function f() public { tx.origin; } }\n');
+  await writeFile(join(defaultsDir, 'a.js'), 'eval(x);\n');
+  const defaults = cli(defaultsDir);
   assert.equal(defaults.status, 0, defaults.stderr);
-  assert.equal(defaults.stderr, '');
+  // Runtime warnings from the host (e.g. proxy agent notices) are not scanner chatter.
+  const chatter = defaults.stderr.split('\n')
+    .filter(line => line.trim() && !/^\(node:\d+\) \[?\w*/u.test(line) && !/^\(Use `node/u.test(line));
+  assert.deepEqual(chatter, []);
   assert.equal(JSON.parse(defaults.stdout).schema, 'auditkit-findings@1');
 
   await makePack(packs, "throw new Error('test module must be excluded');\n");

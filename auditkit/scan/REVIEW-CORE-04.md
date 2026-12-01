@@ -24,3 +24,9 @@ JavaScript modules and execute in the scanner process. The comment reader recogn
 single-line `//` and `#`, block `/* */`, and HTML `<!-- -->` comments on each source line;
 it is not a language parser and does not model multiline lexical state. Findings remain
 line-pattern hints and require human review.
+
+## Run 3 note
+
+The check's default-pack case now scans a disposable fixture (not the repository root, whose
+unrelated unreadable files made it environment-dependent) and ignores host Node runtime
+warnings such as `[UNDICI-EHPA]` on stderr, which caused the previous remote failure.
