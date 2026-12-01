@@ -1,3 +1,11 @@
+// Secrets rule pack: bounded, name- and shape-based heuristics, not a complete secret
+// detector. Rules fire on well-known variable names (password, api key, access token,
+// private/signing key), PEM private-key headers and URLs with user:password authority.
+// Other names, unquoted or typed assignments, other key formats (for example PGP armor)
+// and provider-specific tokens are not covered; see secrets-REVIEW-04.md.
+// Findings carry the matched source line as an excerpt, so scan output can itself
+// contain secret material and must be handled as sensitive.
+
 const nameStart = String.raw`(?<![\w$])["']?`;
 const nameEnd = String.raw`["']?\s*(?:=(?!=|>)|:)\s*`;
 
@@ -52,7 +60,7 @@ export default [
     title: 'URL contains username and password',
     severity: 'high',
     languages: ['*'],
-    pattern: /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@?#"'<>]+:[^\s/@?#"'<>]+@(?:\[[\da-f:.]+\]|[a-z0-9][a-z0-9.-]*)(?=[:/?#\s"'<>),;]|$)/i,
+    pattern: /(?<![\w+.-])[a-z][a-z0-9+.-]*:\/\/[^\s:/@?#"'<>]+:[^\s/@?#"'<>]+@(?:\[[\da-f:.]+\]|[a-z0-9][a-z0-9.-]*)(?=[:/?#\s"'<>),;\]}`]|$)/i,
     advice: 'Supply credentials separately from the URL and rotate the password if it was exposed.',
   },
   {

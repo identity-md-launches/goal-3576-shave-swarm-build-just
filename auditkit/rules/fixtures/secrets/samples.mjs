@@ -38,8 +38,21 @@ export default {
     matches: [
       ['postgresql://', 'fake-user', ':', fakePassword, '@example.invalid/db'].join(''),
       ['https://', 'fake-user', ':', fakePassword, '@[::1]:8443'].join(''),
+      // Closing delimiters after the host (review 03 ID rules-secrets-06).
+      ['const url = `https://', 'fake-user', ':', fakePassword, '@example.invalid`;'].join(''),
+      ['urls = [', '"x", ', 'https://', 'fake-user', ':', fakePassword, '@example.invalid]'].join(''),
+      ['config = {', 'url: ', 'redis://', 'fake-user', ':', fakePassword, '@example.invalid}'].join(''),
+      ['[https://', 'fake-user', ':', fakePassword, '@[::1]]'].join(''),
     ],
-    misses: ['https://fake-user@example.invalid/', 'https://fake-user:@example.invalid/'],
+    misses: [
+      'https://fake-user@example.invalid/',
+      'https://fake-user:@example.invalid/',
+      '`https://fake-user:@example.invalid`',
+      ['https:/', 'fake-user', ':', fakePassword, '@example.invalid/'].join(''),
+      ['https://', 'fake-user', ':', fakePassword, '@'].join(''),
+      ['https://', 'fake-user', ':', fakePassword, '@-example.invalid/'].join(''),
+      ['https://', 'fake-user', ':', fakePassword, '@example_invalid/'].join(''),
+    ],
   },
   'hardcoded-access-token': {
     matches: [`serviceAccessToken = '${fakeToken}'`, `"refresh_token": "${fakeToken}"`],

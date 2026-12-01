@@ -32,3 +32,10 @@ for (const { id, pattern } of rules) {
     for (const line of misses) assert.doesNotMatch(line, pattern);
   });
 }
+
+test('secrets/url-credentials stays linear on long dotted lines', () => {
+  const { pattern } = rules.find(({ id }) => id === 'secrets/url-credentials');
+  const start = performance.now();
+  assert.doesNotMatch('a.'.repeat(100_000), pattern);
+  assert.ok(performance.now() - start < 1000);
+});
