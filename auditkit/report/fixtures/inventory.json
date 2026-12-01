@@ -1,0 +1,13 @@
+{
+  "schema": "auditkit-inventory@1",
+  "root": "sample",
+  "revision": "0123456789abcdef0123456789abcdef01234567",
+  "files": [
+    {"path": "README.md", "language": "other", "role": "doc", "lines": 10, "bytes": 300, "sha256": "aa"},
+    {"path": "contracts/Vault.sol", "language": "solidity", "role": "source", "lines": 120, "bytes": 4000, "sha256": "bb"},
+    {"path": "foundry.toml", "language": "other", "role": "config", "lines": 6, "bytes": 90, "sha256": "cc"},
+    {"path": "scripts/deploy.ts", "language": "typescript", "role": "source", "lines": 40, "bytes": 1200, "sha256": "dd"},
+    {"path": "test/Vault.t.sol", "language": "solidity", "role": "test", "lines": 80, "bytes": 2500, "sha256": "ee"}
+  ],
+  "totals": {"files": 5, "lines": 256, "byLanguage": {"solidity": 200, "typescript": 40, "other": 16}}
+}

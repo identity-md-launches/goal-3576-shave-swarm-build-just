@@ -1,0 +1,11 @@
+{
+  "schema": "auditkit-findings@1",
+  "root": "sample",
+  "findings": [
+    {"rule": "solidity/tx-origin", "severity": "high", "title": "tx.origin used for auth", "path": "contracts/Vault.sol", "line": 42, "excerpt": "require(tx.origin == owner, \"*not* <owner> | [x](y)\");", "advice": "Use msg.sender."},
+    {"rule": "solidity/delegatecall", "severity": "medium", "title": "delegatecall", "path": "contracts/Vault.sol", "line": 77, "excerpt": "(bool ok,) = impl.delegatecall(data);", "advice": "Check the target is trusted."},
+    {"rule": "javascript/private-key", "severity": "low", "title": "Key in source", "path": "scripts/deploy.ts", "line": 3, "excerpt": "const key = process.env.PK_`x`;", "advice": "Load keys from a secret store."},
+    {"rule": "solidity/todo", "severity": "info", "title": "TODO left", "path": "contracts/Vault.sol", "line": 5, "excerpt": "// TODO: _fix_ #1", "advice": "Resolve it."}
+  ],
+  "summary": {"high": 1, "medium": 1, "low": 1, "info": 1}
+}
