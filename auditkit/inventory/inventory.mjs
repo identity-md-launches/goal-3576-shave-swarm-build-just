@@ -9,17 +9,21 @@
 //
 // Exit status: 0 on success, 2 for wrong usage or unreadable input.
 
+import { isUtf8 } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
   openSync,
   readFileSync,
   readSync,
   readdirSync,
   realpathSync,
+  renameSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -47,6 +51,8 @@ const LANGUAGE_BY_EXTENSION = new Map([
   ['.jsx', 'javascript'],
   ['.ts', 'typescript'],
   ['.tsx', 'typescript'],
+  ['.mts', 'typescript'],
+  ['.cts', 'typescript'],
 ]);
 
 const TEST_FOLDERS = new Set(['test', 'tests', '__tests__']);
@@ -98,7 +104,7 @@ export class InventoryError extends Error {
 
 /** Language of a path, by its extension alone. */
 export function languageOf(filePath) {
-  const ext = path.posix.extname(String(filePath).replaceAll('\\', '/')).toLowerCase();
+  const ext = path.extname(String(filePath)).toLowerCase();
   return LANGUAGE_BY_EXTENSION.get(ext) ?? 'other';
 }
 
@@ -114,10 +120,10 @@ function isConfigName(name) {
  * order. A file over 2 MB or holding a NUL byte is "other" whatever this says.
  */
 export function roleOf(relPath) {
-  const segments = String(relPath).replaceAll('\\', '/').split('/');
+  const segments = String(relPath).split(path.sep === '/' ? '/' : /[\\/]/);
   const name = segments.pop();
   if (segments.some((segment) => TEST_FOLDERS.has(segment))) return 'test';
-  if (name.endsWith('.t.sol') || name.includes('.test.') || name.includes('.spec.')) return 'test';
+  if (name.toLowerCase().endsWith('.t.sol') || name.includes('.test.') || name.includes('.spec.')) return 'test';
   if (isConfigName(name)) return 'config';
   if (DOC_EXTENSIONS.has(path.posix.extname(name).toLowerCase())) return 'doc';
   if (languageOf(name) !== 'other') return 'source';
@@ -133,11 +139,15 @@ function unreadable(what, target, error) {
   return new InventoryError(`cannot read ${what} ${target}: ${reason}`, { cause: error });
 }
 
-/** Number of lines in a buffer: its newlines, plus an unterminated last line. */
+/** Count LF, CRLF and CR terminators, plus an unterminated last line. */
 function countLines(buffer) {
   let lines = 0;
-  for (let i = buffer.indexOf(10); i !== -1; i = buffer.indexOf(10, i + 1)) lines += 1;
-  if (buffer.length > 0 && buffer[buffer.length - 1] !== 10) lines += 1;
+  for (let i = 0; i < buffer.length; i += 1) {
+    const byte = buffer[i];
+    if (byte === 10 || (byte === 13 && buffer[i + 1] !== 10)) lines += 1;
+  }
+  const last = buffer[buffer.length - 1];
+  if (last !== undefined && last !== 10 && last !== 13) lines += 1;
   return lines;
 }
 
@@ -160,13 +170,9 @@ function hashLargeFile(absPath) {
   return { bytes, sha256: hash.digest('hex') };
 }
 
-function describeFile(absPath, relPath) {
+function describeFile(absPath, relPath, stats) {
   const language = languageOf(relPath);
   try {
-    // Ask the file itself: a directory listing can report a device or a
-    // link that sits over a plain name as a regular file.
-    const stats = lstatSync(absPath);
-    if (!stats.isFile()) return null;
     if (stats.size > MAX_TEXT_BYTES) {
       const { bytes, sha256 } = hashLargeFile(absPath);
       return { path: relPath, language, role: 'other', lines: 0, bytes, sha256 };
@@ -214,27 +220,54 @@ function walk(rootAbs, skip, excludeAbs) {
     const absDir = relDir === '' ? rootAbs : path.join(rootAbs, relDir);
     let entries;
     try {
-      entries = readdirSync(absDir, { withFileTypes: true });
+      entries = readdirSync(absDir, { encoding: 'buffer' });
     } catch (error) {
       throw unreadable('folder', absDir, error);
     }
     for (const entry of entries) {
-      const relPath = relDir === '' ? entry.name : `${relDir}/${entry.name}`;
-      if (entry.isDirectory()) {
-        // Symbolic links are never followed: Dirent reports them as links.
-        if (skip.names.has(entry.name) || skip.paths.has(relPath)) continue;
+      const name = decodePath(entry, absDir);
+      const relPath = relDir === '' ? name : `${relDir}/${name}`;
+      const absPath = path.join(absDir, name);
+      let stats;
+      try {
+        stats = lstatSync(absPath);
+      } catch (error) {
+        throw unreadable('entry', absPath, error);
+      }
+      if (stats.isDirectory()) {
+        if (skip.names.has(name) || skip.paths.has(relPath)) continue;
         pending.push(relPath);
-      } else if (entry.isFile()) {
-        const absPath = path.join(absDir, entry.name);
-        if (excludeAbs !== null && absPath === excludeAbs) continue;
-        const described = describeFile(absPath, relPath);
-        if (described !== null) files.push(described);
+      } else if (stats.isFile() && absPath !== excludeAbs) {
+        files.push(describeFile(absPath, relPath, stats));
       }
       // Links, sockets, pipes and devices are not files of the project.
     }
   }
   files.sort((a, b) => compareCodeUnits(a.path, b.path));
   return files;
+}
+
+function decodePath(bytes, location) {
+  if (!isUtf8(bytes)) {
+    throw new InventoryError(`unsupported filename encoding at ${location} (bytes: ${bytes.toString('hex')})`);
+  }
+  return bytes.toString('utf8');
+}
+
+function realPath(dir) {
+  return decodePath(realpathSync.native(dir, { encoding: 'buffer' }), dir);
+}
+
+/** Resolve the existing ancestor of a directory without creating it. */
+function canonicalDirectory(dir) {
+  try {
+    return realPath(dir);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    const parent = path.dirname(dir);
+    if (parent === dir) throw error;
+    return path.join(canonicalDirectory(parent), path.basename(dir));
+  }
 }
 
 /**
@@ -288,10 +321,13 @@ export function inventory(dir, options = {}) {
   }
   options = options ?? {};
   const rootAbs = path.resolve(dir);
+  let physicalRoot;
   let stats;
   try {
     stats = statSync(rootAbs);
+    if (stats.isDirectory()) physicalRoot = realPath(rootAbs);
   } catch (error) {
+    if (error instanceof InventoryError) throw error;
     throw unreadable('folder', rootAbs, error);
   }
   if (!stats.isDirectory()) {
@@ -300,7 +336,8 @@ export function inventory(dir, options = {}) {
   const skip = normaliseSkip(options.skip);
   const out = typeof options.out === 'string' && options.out !== '' ? path.resolve(options.out) : null;
 
-  const files = walk(rootAbs, skip, out);
+  const destination = out === null ? null : outputPath(out);
+  const files = walk(physicalRoot, skip, destination);
 
   const byLanguage = {};
   for (const language of LANGUAGES) byLanguage[language] = { files: 0, lines: 0 };
@@ -315,10 +352,11 @@ export function inventory(dir, options = {}) {
     schema: SCHEMA,
     root: rootAbs.split(path.sep).join('/'),
     revision: gitRevision(rootAbs),
+    provenance: { kind: 'working-tree', verified: false },
     files,
     totals: { files: files.length, lines, byLanguage },
   };
-  if (out !== null) writeInventory(out, result);
+  if (destination !== null) writeInventory(destination, result);
   return result;
 }
 
@@ -329,13 +367,37 @@ export function serialise(result) {
   return `${JSON.stringify(result, null, 2)}\n`;
 }
 
-function writeInventory(outPath, result) {
+function writeError(outPath, error) {
+  const reason = error && error.code ? error.code : String(error && error.message);
+  return new InventoryError(`cannot write ${outPath}: ${reason}`, { cause: error });
+}
+
+function outputPath(outPath) {
   try {
-    mkdirSync(path.dirname(outPath), { recursive: true });
-    writeFileSync(outPath, serialise(result));
+    const destination = path.join(canonicalDirectory(path.dirname(outPath)), path.basename(outPath));
+    const stats = lstatSync(destination, { throwIfNoEntry: false });
+    if (stats?.isSymbolicLink()) throw new Error('output is a symbolic link');
+    if (stats && !stats.isFile()) throw new Error('output is not a regular file');
+    return destination;
   } catch (error) {
-    const reason = error && error.code ? error.code : String(error && error.message);
-    throw new InventoryError(`cannot write ${outPath}: ${reason}`, { cause: error });
+    throw writeError(outPath, error);
+  }
+}
+
+function writeInventory(outPath, result) {
+  let tempDir;
+  try {
+    const parent = path.dirname(outPath);
+    mkdirSync(parent, { recursive: true });
+    tempDir = mkdtempSync(path.join(parent, '.inventory-'));
+    const tempFile = path.join(tempDir, 'output');
+    writeFileSync(tempFile, serialise(result), { flag: 'wx', mode: 0o600 });
+    // Rename replaces the directory entry without writing through a link.
+    renameSync(tempFile, outPath);
+  } catch (error) {
+    throw writeError(outPath, error);
+  } finally {
+    if (tempDir !== undefined) rmSync(tempDir, { recursive: true, force: true });
   }
 }
 
@@ -361,7 +423,9 @@ export function parseArgs(argv) {
         if (i >= argv.length) throw new InventoryError(`--${match[1]} needs a value`);
         value = String(argv[i]);
       }
-      if (value === '') throw new InventoryError(`--${match[1]} needs a value`);
+      if (value === '' || (match[2] === undefined && value.startsWith('-') && value !== '-')) {
+        throw new InventoryError(`--${match[1]} needs a value`);
+      }
       if (match[1] === 'skip') parsed.skip.push(value);
       else if (parsed.out !== null) throw new InventoryError('--out given more than once');
       else parsed.out = value;

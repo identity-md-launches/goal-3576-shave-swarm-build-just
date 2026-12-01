@@ -87,7 +87,7 @@ const hasGit = (() => {
 test('sample fixture: schema, order, language, role and line counts', () => {
   const result = inventory(sample);
   assert.equal(result.schema, 'auditkit-inventory@1');
-  assert.deepEqual(Object.keys(result), ['schema', 'root', 'revision', 'files', 'totals']);
+  assert.deepEqual(Object.keys(result), ['schema', 'root', 'revision', 'provenance', 'files', 'totals']);
   assert.equal(result.root, path.resolve(sample).split(path.sep).join('/'));
   assert.ok(result.revision === null || /^[0-9a-f]{40,64}$/.test(result.revision));
 
@@ -147,7 +147,7 @@ test('languages go by extension', () => {
     'a.tsx': 'typescript',
     'a.d.ts': 'typescript',
     'A.SOL': 'solidity',
-    'a.mts': 'other',
+    'a.mts': 'typescript',
     'a.py': 'other',
     'a.json': 'other',
     'a.sol.bak': 'other',

@@ -1,0 +1,23 @@
+# Inventory review 04
+
+Baseline `c110997affec351959a950f41cb68ff7f0a59adf`. All line references below point to `auditkit/inventory/inventory.mjs` at that revision. Severity reflects the effect of each finding on inventory consumers.
+
+| ID | Severity | Baseline line | Observed and expected behavior | Change and check | State |
+| --- | --- | --- | --- | --- | --- |
+| inventory-output-final-symlink | High | 335 | Writing to `out.json` linked to `a.js` overwrote the source. The source must retain its bytes. | Reject final output symlinks. Install completed JSON by same-directory rename so the write itself cannot follow a final link. The CLI fixture checks exit 2 and an intact source and link. | Fixed |
+| inventory-output-path-alias | Medium | 229 | Output under a symlinked parent appeared in the second inventory. The output should be excluded on both runs. | Resolve the walk root and the output's existing parent chain before comparing paths. The fixture writes twice through a parent alias into a newly created directory and uses a root alias on the second run. | Fixed |
+| inventory-bare-cr-line-count | Medium | 137 | `first<CR>MARK<CR>` counted as one line. It contains two lines. | Count CR, LF and CRLF directly from the buffer. Check bare CR, LF, CRLF, mixed, empty and unterminated content against expected counts and raw SHA-256 and byte lengths. | Fixed |
+| inventory-option-as-value | Medium | 362 | `--out --skip` consumed the next flag as a filename and wrote output. It should exit 2 without writing. | Require the equals form for flag-like values. Check the rejected form, the option separator, a flag after `--skip`, and successful literal `--out=--skip`. | Fixed |
+| inventory-posix-backslash-role | Medium | 117 | A literal POSIX basename `test\a.js` received role `test`. Only the nested path `test/a.js` should receive that role in this fixture. | Interpret separators according to the platform. Walk both names together and check their distinct roles. | Fixed |
+| inventory-non-utf8-path | Medium | 217 | Raw byte FF produced a lossy decoded basename, which failed with ENOENT or collided with a valid replacement-character basename. The walk should report unsupported encoding before using the lossy path. | Read raw names and validate UTF-8 before joining paths. Check raw FF both alone and alongside a valid alias, and verify the valid UTF-8 replacement character separately. | Fixed |
+| inventory-solidity-test-suffix-case | Low | 120 | `Vault.t.SOL` was recognized as Solidity but received role `source`. It should receive role `test`. | Match the Solidity test suffix case-insensitively. Check both language and role. | Fixed |
+| inventory-typescript-module-extensions | Low | 48–49 | `.mts` and `.cts` were classified as `other`. They should be TypeScript. | Add both extensions. Check their source roles and TypeScript totals. | Fixed |
+| inventory-head-provenance | High | 317 | Dirty tracked bytes and added files appeared beside the HEAD object ID. Consumers need an explicit indication that the rows describe the working tree. | Keep `revision` as a reference and set `provenance` to `{"kind":"working-tree","verified":false}`. Check clean, dirty, untracked and absent-Git cases, including raw hashes and byte lengths. | Mitigated through labeling. Snapshot equivalence is unverified. |
+| inventory-scan-eligibility-metadata | Unassessed in inventory | 315–319 | Scanner eligibility semantics belong to scanner/report. | Delegated to scanner/report. | Open outside this target |
+| inventory-skip-scope-parity | Unassessed in inventory | 202–204, 221–224 | Cross-stage skip scope belongs to scanner/report. | Delegated to scanner/report. | Open outside this target |
+
+## Verification
+
+- Ran the existing suite plus the new regressions against baseline source before the fixes. The check exited 1 with nine expected failures. A separate baseline Git fixture confirmed that dirty tracked and untracked bytes appeared beside HEAD with no provenance.
+- `node auditkit/inventory/check-04.mjs` exited 0 after the fixes with 39 tests passing and zero skips. It runs both suites with an absolute writable temporary directory under `test/scratch/` and propagates child failure. Existing coverage exercises the v1 CLI and schema, regular-file traversal, links, the exact 2 MiB text boundary, and raw hashes for large streamed files.
+- The output writer installs a private replacement file. Existing output inode identity and permissions are replaced. The inventory still reads a live filesystem and has no snapshot guarantee under concurrent changes. The checks exercise specific regressions and do not certify security.
