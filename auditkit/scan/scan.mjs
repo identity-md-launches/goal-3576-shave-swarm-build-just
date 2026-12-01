@@ -1,5 +1,5 @@
-import { readdir, readFile, writeFile } from 'node:fs/promises';
-import { extname, resolve } from 'node:path';
+import { readdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const defaultRules = fileURLToPath(new URL('../rules/', import.meta.url));
@@ -7,7 +7,7 @@ const severities = ['high', 'medium', 'low', 'info'];
 const extensions = new Map([
   ['.sol', 'solidity'],
   ['.js', 'javascript'], ['.mjs', 'javascript'], ['.cjs', 'javascript'], ['.jsx', 'javascript'],
-  ['.ts', 'typescript'], ['.tsx', 'typescript'],
+  ['.ts', 'typescript'], ['.tsx', 'typescript'], ['.mts', 'typescript'], ['.cts', 'typescript'],
 ]);
 const languages = new Set([...extensions.values(), 'other']);
 
@@ -20,7 +20,15 @@ async function loadRules(folder) {
   const rules = [];
   const ids = new Set();
   for (const entry of entries.sort((a, b) => compare(a.name, b.name))) {
-    if (!(entry.isFile() || entry.isSymbolicLink()) || !entry.name.endsWith('.mjs')) continue;
+    if (entry.isSymbolicLink()) {
+      if (entry.name.endsWith('.mjs') || entry.name.endsWith('.MJS')) {
+        throw new Error(`Rule pack ${entry.name}: symbolic links are not supported`);
+      }
+      continue;
+    }
+    if (!entry.isFile()) continue;
+    if (entry.name.endsWith('.MJS')) throw new Error(`Rule pack ${entry.name}: uppercase .MJS extension is not supported`);
+    if (!entry.name.endsWith('.mjs') || entry.name.endsWith('.test.mjs')) continue;
     const pack = entry.name.slice(0, -4);
     try {
       const { default: contents } = await import(pathToFileURL(resolve(folder, entry.name)).href);
@@ -47,47 +55,110 @@ async function loadRules(folder) {
       throw new Error(`Rule pack ${entry.name}: ${error.message ?? error}`);
     }
   }
+  if (rules.length === 0) throw new Error('Rule packs: no production rules found');
   return rules;
 }
 
-async function* walk(root, skipped, prefix = '') {
+async function* walk(root, skippedNames, skippedPaths, prefix = '') {
   for (const entry of await readdir(resolve(root, prefix), { withFileTypes: true })) {
     const path = prefix + entry.name;
-    if (entry.isDirectory() && !skipped.has(entry.name)) {
-      yield* walk(root, skipped, path + '/');
+    if (entry.isDirectory() && !skippedNames.has(entry.name) && !skippedPaths.has(path)) {
+      yield* walk(root, skippedNames, skippedPaths, path + '/');
     } else if (entry.isFile()) {
       yield path;
     }
   }
 }
 
-function ignores(line, ruleId) {
-  if (!line.includes('auditkit-ignore')) return false;
-  let start = line.indexOf(ruleId);
-  while (start !== -1) {
-    const end = start + ruleId.length;
-    if (!/[\w./-]/u.test(line[start - 1] ?? '') && !/[\w./-]/u.test(line[end] ?? '')) {
-      return true;
+function comments(line) {
+  const found = [];
+  let quote = '';
+  for (let i = 0; i < line.length;) {
+    const char = line[i];
+    if (quote) {
+      if (char === '\\') i += 2;
+      else { if (char === quote) quote = ''; i++; }
+      continue;
     }
-    start = line.indexOf(ruleId, end);
+    if (char === '"' || char === "'" || char === '`') { quote = char; i++; continue; }
+    if (line.startsWith('//', i) || char === '#') {
+      found.push({ start: i, end: line.length, text: line.slice(i + (char === '#' ? 1 : 2)) });
+      break;
+    }
+    if (line.startsWith('/*', i)) {
+      const end = line.indexOf('*/', i + 2);
+      const stop = end < 0 ? line.length : end + 2;
+      found.push({ start: i, end: stop, text: line.slice(i + 2, end < 0 ? line.length : end) });
+      i = stop;
+      continue;
+    }
+    if (line.startsWith('<!--', i)) {
+      const end = line.indexOf('-->', i + 4);
+      const stop = end < 0 ? line.length : end + 3;
+      found.push({ start: i, end: stop, text: line.slice(i + 4, end < 0 ? line.length : end) });
+      i = stop;
+      continue;
+    }
+    i++;
+  }
+  return found;
+}
+
+function hasIgnore(line, ruleId, mode) {
+  for (const comment of comments(line)) {
+    const directive = /^\s*auditkit-ignore\s+([^\s*]+)(?:\s+.*)?\s*$/u.exec(comment.text);
+    if (!directive || directive[1] !== ruleId) continue;
+    const before = line.slice(0, comment.start).trim();
+    const after = line.slice(comment.end).trim();
+    if ((mode === 'inline' && before !== '')
+      || (mode === 'standalone' && before === '' && after === '')) return true;
   }
   return false;
 }
 
+async function canonicalPath(path) {
+  const absolute = resolve(path);
+  let ancestor = absolute;
+  const suffix = [];
+  while (true) {
+    try {
+      const resolvedAncestor = await realpath(ancestor);
+      return resolve(resolvedAncestor, ...suffix.reverse());
+    } catch (error) {
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+      const parent = resolve(ancestor, '..');
+      if (parent === ancestor) throw error;
+      suffix.push(ancestor.slice(parent.length + (parent.endsWith(sep) ? 0 : 1)));
+      ancestor = parent;
+    }
+  }
+}
+
 /**
  * Scan a directory and return its findings document.
- * Options: rules is the rule-pack directory and skip is an array of directory names.
+ * Options: rules is the rule-pack directory; skip accepts directory names or
+ * root-relative subtree paths. Ignore comments support slash-line, block,
+ * hash-line and HTML comment forms.
  * CLI output and exit status are handled by the entry point.
  */
-export async function scan(dir, { rules = defaultRules, skip = [] } = {}) {
+export async function scan(dir, { rules = defaultRules, skip = [], exclude = [] } = {}) {
   const root = resolve(dir);
   const packs = await loadRules(resolve(rules));
-  const skipped = new Set(['.git', 'node_modules', 'auditkit', ...skip]);
+  const skippedNames = new Set(['.git', 'node_modules', 'auditkit']);
+  const skippedPaths = new Set();
+  for (const item of skip) {
+    const normalized = item.replaceAll('\\', '/').split('/').filter(part => part !== '.' && part !== '').join('/');
+    if (!normalized || normalized === '.') continue;
+    if (!normalized.includes('/')) skippedNames.add(normalized);
+    else skippedPaths.add(normalized);
+  }
+  const excluded = new Set(await Promise.all(exclude.map(canonicalPath)));
   const findings = [];
   const summary = { high: 0, medium: 0, low: 0, info: 0 };
   const decoder = new TextDecoder('utf-8', { fatal: true });
 
-  for await (const path of walk(root, skipped)) {
+  for await (const path of walk(root, skippedNames, skippedPaths)) {
+    if (excluded.has(await canonicalPath(resolve(root, path)))) continue;
     const language = extensions.get(extname(path).toLowerCase()) ?? 'other';
     const applicable = packs.filter(rule => rule.languages.includes('*') || rule.languages.includes(language));
     const bytes = await readFile(resolve(root, path));
@@ -104,8 +175,8 @@ export async function scan(dir, { rules = defaultRules, skip = [] } = {}) {
     if (lines.at(-1) === '') lines.pop();
     for (const [index, line] of lines.entries()) {
       for (const rule of applicable) {
-        if (rule.pattern.test(line) && !ignores(line, rule.id)
-          && !ignores(lines[index - 1] ?? '', rule.id)) {
+        if (rule.pattern.test(line) && !hasIgnore(line, rule.id, 'inline')
+          && !hasIgnore(lines[index - 1] ?? '', rule.id, 'standalone')) {
           findings.push({
             rule: rule.id, severity: rule.severity, title: rule.title, path,
             line: index + 1, excerpt: line.trim().slice(0, 200), advice: rule.advice,
@@ -144,6 +215,7 @@ async function main(args) {
   if (threshold !== undefined && !severities.includes(threshold)) {
     throw new Error(`invalid severity: ${threshold}`);
   }
+  if (options.out) options.exclude = [options.out];
   const document = await scan(dir, options);
   const output = JSON.stringify(document, null, 2) + '\n';
   if (options.out) await writeFile(options.out, output);

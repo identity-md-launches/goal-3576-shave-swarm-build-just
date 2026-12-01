@@ -73,14 +73,12 @@ test('writes JSON to --out and uses an inclusive severity threshold', async t =>
   }
 });
 
-test('returns zero findings for an empty rules directory', async t => {
+test('rejects an empty production rules directory', async t => {
   const empty = await temporaryDirectory(t);
   const result = cli(project, '--rules', empty, '--fail-on', 'info');
-  assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(JSON.parse(result.stdout), {
-    schema: 'auditkit-findings@1', root: project, findings: [],
-    summary: { high: 0, medium: 0, low: 0, info: 0 },
-  });
+  assert.equal(result.status, 2);
+  assert.equal(result.stdout, '');
+  assert.match(result.stderr, /no production rules found/u);
 });
 
 test('caps excerpts, recognizes CRLF, and skips binary and invalid UTF-8', async t => {
