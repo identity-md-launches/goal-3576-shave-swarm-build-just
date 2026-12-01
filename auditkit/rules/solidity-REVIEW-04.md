@@ -2,8 +2,9 @@
 
 Base revision: c110997affec351959a950f41cb68ff7f0a59adf. Baseline lines refer to `auditkit/rules/solidity.mjs` there.
 Tests do not certify security; patterns are single-line heuristics, not AST/dataflow, and do not look across lines.
-Check: `node auditkit/rules/fixtures/solidity/check-04.mjs` (runs the whole pack suite in a child with an absolute TMPDIR,
-then one isolated child per growth case with a 20 s timeout; any failure/timeout exits 1).
+Check: `node auditkit/rules/fixtures/solidity/check-04.mjs` (runs the whole pack suite in one bounded child (120 s), then one
+isolated child per growth case (20 s timeout), then a self-test that a failing child is detected; any failure, timeout or
+unparsable child output exits 1).
 
 | ID (prefix `rules-solidity-`) | Sev | Baseline | Observed -> Expected | Change | State |
 |---|---|---|---|---|---|
@@ -44,7 +45,25 @@ encodePacked comma scan stops at the next `keccak256|sha256(abi.encodePacked`.
 Not a proof: other inputs than these seven units were not exhaustively explored. The scanner's line-length cap is an independent mitigation.
 State: the seven reproduced units are mitigated (benchmarked linear); direct-pattern growth on untested shapes is open/unverified.
 
+## Check harness (run 3 repair)
+
+A previous run's check exited 1 when re-run on another machine (its output was not shareable). Not reproducible here on
+Node 24.22 or Node 20.20, so the harness was made independent of the host environment:
+- children get a minimal environment (only TMPDIR/TMP/TEMP pointing at a fresh absolute writable dir; no inherited
+  NODE_OPTIONS / NODE_TEST_CONTEXT or other host variables);
+- temp dir: OS temp if writable, else `test/scratch/` or the fixture dir inside the checkout; removed afterwards;
+- the suite runs by executing the test file (node:test in-process in that child) instead of nested `node --test`
+  spawning; pass/fail counts are parsed from either the spec (`ℹ`) or TAP (`#`) summary, and the exit code, a
+  zero fail count and pass == tests are all required;
+- child JSON is parsed defensively; timeouts are reported as `TIMEOUT>20000ms`; printed paths are made relative;
+- the in-suite coarse growth bound was loosened from 3 s to 10 s per unit (still bounded, not a timing claim).
+Verified: exit 0 (Node 24 and 20); exit 0 with `TMPDIR=/nonexistent` (fallback); exit 1 when a scratch copy of the suite
+has a broken case (failure printed, propagated); `--pack <baseline>` reproduces quadratic growth
+(`function init() ` 6.0 -> 78.9 ms, `keccak256(abi.encodePacked(` 11.3 -> 154 ms for N=1000 -> 4000).
+Extra probe (scratch, not shipped): 25 further units (`to.call(`, `if (x) `, `tx.origin`, `function initialize(`, `((`,
+`abi.encodePacked(`, `pragma solidity `, ...) at N=2000/4000/8000 all stayed below 1 ms; still not a proof.
+
 ## Checks
 - `node --test auditkit/rules/solidity.test.mjs`: 49 tests pass (23 original plus regressions and pinned limits).
-- `node auditkit/rules/fixtures/solidity/check-04.mjs`: exit 0.
+- `node auditkit/rules/fixtures/solidity/check-04.mjs`: exit 0 (Node 24.22.1 and Node 20.20.2).
 - `forge fmt --check`: not applicable (no Solidity project files changed).

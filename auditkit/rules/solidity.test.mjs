@@ -185,7 +185,7 @@ test('long repeated near-miss lines finish promptly (coarse bound, not a timing 
     const line = u.repeat(4000);
     const t0 = Date.now();
     for (const r of rules) r.pattern.test(line);
-    assert.ok(Date.now() - t0 < 3000, `${JSON.stringify(u)} too slow`);
+    assert.ok(Date.now() - t0 < 10000, `${JSON.stringify(u)} too slow`);
   }
 });
 
