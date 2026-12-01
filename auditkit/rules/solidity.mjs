@@ -8,13 +8,20 @@ const CODE = String.raw`^(?!\s*(?:\/\/|\/\*|\*))`;
 const code = (body, flags = '') => new RegExp(CODE + body, flags);
 const LANGS = ['solidity'];
 
+// Linear-time helpers. A greedy ".*" after a repeated opener makes a line of N
+// openers cost O(N^2), so openers are matched with the atomic "first opener"
+// idiom (?=(.*?OPENER))\N, which cannot be re-tried at a later offset, and
+// scans that must stop at a boundary use tempered classes instead of [^x]*.
+// PAREN2: a parenthesised group with one level of nesting.
+const PAREN2 = String.raw`\((?:[^()]|\([^()]*\))*\)`;
+
 const rules = [
   {
     id: 'solidity/tx-origin-auth',
     title: 'tx.origin used in an authorization check',
     severity: 'high',
     languages: LANGS,
-    pattern: code(String.raw`.*(?:\b(?:require|assert|if)\s*\(.*\btx\.origin\b|\btx\.origin\s*[!=]=|[!=]=\s*tx\.origin\b)`),
+    pattern: code(String.raw`(?:(?=(.*?\b(?:require|assert|if)\s*\())\1.*\btx\.origin\b|.*(?:\btx\.origin\s*[!=]=|[!=]=\s*tx\.origin\b))`),
     advice: 'Authorize with msg.sender. tx.origin is the original signer, so any contract the user calls can act as them (phishing).',
   },
   {
@@ -22,7 +29,7 @@ const rules = [
     title: 'delegatecall',
     severity: 'high',
     languages: LANGS,
-    pattern: code(String.raw`.*\.delegatecall\s*(?:\{[^}]*\}\s*)?\(`),
+    pattern: code(String.raw`.*\.delegatecall\s*(?:\{[^{}]*\}\s*)?\(`),
     advice: 'delegatecall runs foreign code against this contract\'s storage. Make sure the target is fixed or tightly controlled and storage layouts match.',
   },
   {
@@ -38,7 +45,7 @@ const rules = [
     title: 'Low-level call with its result dropped',
     severity: 'high',
     languages: LANGS,
-    pattern: code(String.raw`\s*[\w.\[\]]+(?:\([^()]*\))?\.(?:call|delegatecall|staticcall|send)\s*(?:\{[^}]*\}\s*)?(?:\.value\s*\([^()]*\)\s*)?\(.*\)\s*;`),
+    pattern: code(String.raw`\s*(?:(?:if|while)\s*${PAREN2}\s*|else\s+)?[\w.\[\]]+(?:${PAREN2})?\.(?:(?:call|delegatecall|staticcall)\s*(?:\{[^{}]*\}\s*)?(?:\.value\s*\([^()]*\)\s*)?\(.*\)|send\s*\((?:[^(),]|${PAREN2})*\))\s*;`),
     advice: 'A low-level call or send returns false on failure instead of reverting. Capture the success flag and check it: (bool ok, ) = to.call{...}(...); require(ok);',
   },
   {
@@ -54,7 +61,7 @@ const rules = [
     title: 'block.timestamp or blockhash used as randomness',
     severity: 'high',
     languages: LANGS,
-    pattern: code(String.raw`.*(?:\b(?:keccak256|sha256|sha3)\s*\(.*(?:\bblock\.(?:timestamp|difficulty|prevrandao|number|coinbase)\b|\bblockhash\s*\(|\bnow\b)|(?:\bblock\.(?:timestamp|difficulty|prevrandao)|\bblockhash\s*\([^()]*\)|\bnow)\s*\)*\s*%|\buint\d*\s*\(\s*blockhash\s*\()`),
+    pattern: code(String.raw`(?:(?=(.*?\b(?:keccak256|sha256|sha3)\s*\())\1.*(?:\bblock\.(?:timestamp|difficulty|prevrandao|number|coinbase)\b|\bblockhash\s*\(|\bnow\b)|.*(?:(?:\bblock\.(?:timestamp|difficulty|prevrandao)|\bblockhash\s*\([^()]*\)|\bnow)\s*\)*\s*%|\buint\d*\s*\(\s*blockhash\s*\())`),
     advice: 'Block values are known to, or chosen by, validators. Use a verifiable randomness source (VRF) or commit-reveal.',
   },
   {
@@ -62,7 +69,7 @@ const rules = [
     title: 'Ether sent by transfer or send',
     severity: 'medium',
     languages: LANGS,
-    pattern: code(String.raw`.*\.(?:transfer|send)\s*\([^,;]*\)\s*[;)]`),
+    pattern: code(String.raw`.*\.(?:transfer|send)\s*\((?:[^,;()]|${PAREN2})*\)\s*[;)]`),
     advice: 'transfer and send forward a fixed 2300 gas and break with smart-contract wallets and gas repricing. Use call{value: ...}("") with a checked result and reentrancy protection.',
   },
   {
@@ -86,7 +93,7 @@ const rules = [
     title: 'Unlimited token approval',
     severity: 'medium',
     languages: LANGS,
-    pattern: code(String.raw`.*\.(?:approve|safeApprove|forceApprove|safeIncreaseAllowance|increaseAllowance)\s*\(.*(?:type\s*\(\s*uint(?:256)?\s*\)\s*\.\s*max|uint(?:256)?\s*\(\s*-\s*1\s*\)|~\s*uint(?:256)?\s*\(\s*0\s*\)|2\s*\*\*\s*256\s*-\s*1|0x[fF]{64}\b|\bMAX_UINT(?:256)?\b)`),
+    pattern: code(String.raw`(?=(.*?\.(?:approve|safeApprove|forceApprove|safeIncreaseAllowance|increaseAllowance)\s*\())\1.*(?:type\s*\(\s*uint(?:256)?\s*\)\s*\.\s*max|uint(?:256)?\s*\(\s*-\s*1\s*\)|~\s*uint(?:256)?\s*\(\s*0\s*\)|2\s*\*\*\s*256\s*-\s*1|0x[fF]{64}\b|\bMAX_UINT(?:256)?\b)`),
     advice: 'An unlimited allowance lets the spender drain the whole balance if it is ever compromised. Approve only the amount needed.',
   },
   {
@@ -94,8 +101,8 @@ const rules = [
     title: 'Public or external initializer',
     severity: 'medium',
     languages: LANGS,
-    pattern: code(String.raw`.*\bfunction\s+(?:initialize|init|initializer|setup|setUp)\w*\s*\([^)]*\)[^{;]*\b(?:public|external)\b`),
-    advice: 'Anyone can call a public initializer first. Guard it with an initializer modifier, call it atomically at deployment, and disable initializers in the implementation constructor.',
+    pattern: code(String.raw`.*\bfunction\s+(?:initialize|initializer|init|setup)(?:[A-Z_0-9]\w*)?\s*\((?:[^()]|\([^()]*\))*\)(?!(?:(?!\bfunction\b)[^{;])*\b(?:view|pure)\b)(?:(?!\bfunction\b)[^{;])*\b(?:public|external)\b`),
+    advice: 'Candidate only: the name looks like an initializer and is public or external. Verify any existing guard (initializer / reinitializer modifier, owner check, one-shot flag) really makes it callable once by the right party; if not, guard it, call it atomically at deployment, and disable initializers in the implementation constructor.',
   },
   {
     id: 'solidity/outdated-compiler',
@@ -118,7 +125,7 @@ const rules = [
     title: 'Hash of abi.encodePacked with several arguments',
     severity: 'low',
     languages: LANGS,
-    pattern: code(String.raw`.*\b(?:keccak256|sha256)\s*\(\s*abi\.encodePacked\s*\([^;]*,`),
+    pattern: code(String.raw`.*\b(?:keccak256|sha256)\s*\(\s*abi\.encodePacked\s*\((?:(?!\b(?:keccak256|sha256)\s*\(\s*abi\.encodePacked)[^;])*,`),
     advice: 'abi.encodePacked of two or more dynamic values can collide (\"ab\",\"c\" == \"a\",\"bc\"). Use abi.encode for hashing.',
   },
   {

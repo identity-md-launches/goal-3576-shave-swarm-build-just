@@ -151,3 +151,69 @@ for (const file of files) {
     }
   });
 }
+
+// ---- kit-repair-04 regressions ----
+const only = (id, line) => byId.get(id).pattern.test(line);
+
+test('unchecked-call: nested receivers and conditional bodies are candidates', () => {
+  for (const l of ['payable(address(to)).call{value:1}("");', 'if (x) to.call{value:1}("");', 'if(x) payable(address(to)).call{value: 1}("");', 'else to.send(1);', 'if (f(a)) to.send(1);'])
+    assert.ok(only('solidity/unchecked-call', l), l);
+  for (const l of ['(bool ok, ) = payable(address(to)).call{value:1}("");', 'require(payable(address(to)).send(1));', 'return to.send(1);', 'bool ok = to.send(1);'])
+    assert.ok(!only('solidity/unchecked-call', l), l);
+});
+test('unchecked-call: multi-argument token.send is excluded', () => {
+  assert.ok(!only('solidity/unchecked-call', 'token.send(to, amount, "");'));
+  assert.ok(!only('solidity/unchecked-call', 'token.send(to,amount,"");'));
+  assert.ok(only('solidity/unchecked-call', 'to.send(f(a, b));'.replace('f(a, b)', 'min(a)')));
+});
+test('public-initializer: names that merely start with init are not alerts', () => {
+  const id = 'solidity/public-initializer';
+  for (const l of ['function initialSupply() public view returns (uint256) {', 'function initiateWithdrawal() external {', 'function setUp() public {', 'function initialize() public view returns (bool) {'])
+    assert.ok(!only(id, l), l);
+  for (const l of ['function initializeV2(address a) external reinitializer(2) {', 'function init() public {', 'function setup(address a) external {'])
+    assert.ok(only(id, l), l);
+});
+test('public-initializer: guarded candidate kept as a lead; advice asks to verify guards', () => {
+  const r = byId.get('solidity/public-initializer');
+  assert.ok(r.pattern.test('function initialize(address o) external initializer {'));
+  assert.match(r.advice, /verify/i);
+  assert.match(r.advice, /guard/i);
+});
+test('long repeated near-miss lines finish promptly (coarse bound, not a timing proof)', () => {
+  const units = ['require(', 'a.delegatecall{', 'keccak256(', 'a.send(', 'a.approve(', 'function init() ', 'keccak256(abi.encodePacked('];
+  for (const u of units) {
+    const line = u.repeat(4000);
+    const t0 = Date.now();
+    for (const r of rules) r.pattern.test(line);
+    assert.ok(Date.now() - t0 < 3000, `${JSON.stringify(u)} too slow`);
+  }
+});
+
+// Known heuristic limits (documented in solidity-REVIEW-04.md). These pin CURRENT behavior so a change is noticed;
+// they are not endorsements. expect=true means the rule reports the line.
+const limits = [
+  ['arbitrary-call-target-misses', 'solidity/arbitrary-call-target', '(bool ok, ) = payable(to).call{value: msg.value}("");', false],
+  ['arbitrary-call-target-misses', 'solidity/arbitrary-call-target', 'target.call{gas: 1, value: msg.value}("");', false],
+  ['arbitrary-call-target-misses', 'solidity/arbitrary-call-target', 'owner.call{value: msg.value}("");', false],
+  ['assembly-delegatecall-missed', 'solidity/delegatecall', 'let r := delegatecall(gas(), impl, 0, calldatasize(), 0, 0)', false],
+  ['comment-guard-scope', 'solidity/tx-origin-auth', 'uint a = 1; // require(tx.origin == owner);', true],
+  ['comment-guard-scope', 'solidity/tx-origin-auth', 'string s = "require(tx.origin == a)";', true],
+  ['comment-guard-scope', 'solidity/tx-origin-auth', '/* c */ require(tx.origin == owner);', false],
+  ['tx-origin-intentional-eoa-check', 'solidity/tx-origin-auth', 'require(tx.origin == msg.sender, "no contracts");', true],
+  ['weak-randomness-inconsistent', 'solidity/weak-randomness', 'uint r = block.number % 10;', false],
+  ['weak-randomness-inconsistent', 'solidity/weak-randomness', 'uint b = (block.timestamp / 1 hours) % 24;', false],
+  ['transfer-send-arg-shape', 'solidity/transfer-send', 'IERC20Like(t).transfer(amount);', true],
+  ['transfer-send-arg-shape', 'solidity/transfer-send', 'to.transfer(f(g(h(1))));', false],
+  ['transfer-send-arg-shape', 'solidity/transfer-send', 'IERC777(t).send(to, amount, "");', false],
+  ['encodepacked-comma-anywhere', 'solidity/encodepacked-collision', 'bytes32 h = keccak256(abi.encodePacked(a), salt);', true],
+  ['encodepacked-comma-anywhere', 'solidity/encodepacked-collision', 'bytes32 h = keccak256(abi.encodePacked(f(a, b)));', true],
+  ['pragma-ranges', 'solidity/outdated-compiler', 'pragma solidity ^0.7.0 || ^0.8.0;', true],
+  ['pragma-ranges', 'solidity/floating-pragma', 'pragma solidity 0.8.19 || 0.8.20;', false],
+  ['approve-assembly-contract-check-gaps', 'solidity/unlimited-approve', 'token.approve(s, (1 << 256) - 1);', false],
+  ['approve-assembly-contract-check-gaps', 'solidity/contract-check', 'bytes32 h = extcodehash(a);', false],
+  ['approve-assembly-contract-check-gaps', 'solidity/inline-assembly', 'assembly', false],
+  ['unchecked-call-wrapped-assignment', 'solidity/unchecked-call', 'to.call{value: 1}("");', true], // continuation line of a split "(bool ok,) =\n to.call(...)"
+];
+for (const [suffix, id, line, expect] of limits) {
+  test(`limit ${suffix}: ${line}`, () => assert.equal(only(id, line), expect));
+}
