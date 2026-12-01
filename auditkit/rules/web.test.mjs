@@ -61,3 +61,45 @@ test('alternate syntax and near misses', () => {
     assert.deepEqual(matches(line), name === '-' ? [] : [`web/${name}`], `syntax-cases.txt:${index + 1}`);
   }
 });
+
+test('shell exec only recognizes unqualified calls and supported receivers', () => {
+  for (const receiver of ['', 'child_process.', 'cp . ']) {
+    for (const method of ['exec', 'execSync']) {
+      const line = `${receiver}${method}(prefix+s)`;
+      assert.deepEqual(matches(line), ['web/dynamic-shell-command'], line);
+    }
+  }
+
+  for (const receiver of ['re.', 're . ', 're?.', 'obj.cp.', 'mycp.', 'obj.child_process . ']) {
+    const line = `${receiver}exec(prefix+s)`;
+    assert.deepEqual(matches(line), [], line);
+  }
+});
+
+test('postMessage checks the origin after at most two payload delimiter levels', () => {
+  for (const payload of ['{a:{b:1}}', 'f(g(x))', '[{a:"},*"}]', 'f(["),"])']) {
+    for (const origin of ["'*'", "{ targetOrigin: '*' }"]) {
+      const line = `w.postMessage(${payload}, ${origin})`;
+      assert.deepEqual(matches(line), ['web/wildcard-post-message'], line);
+    }
+    for (const origin of ["'https://example.test'", "{ targetOrigin: 'https://example.test' }"]) {
+      const line = `w.postMessage(${payload}, ${origin})`;
+      assert.deepEqual(matches(line), [], line);
+    }
+  }
+  assert.deepEqual(matches("w.postMessage(f(g(h(x))), '*')"), []);
+  assert.deepEqual(matches("w.postMessage({a:{b:[1]}}, '*')"), []);
+});
+
+test('CORS checks top-level origin after at most two nested delimiter levels', () => {
+  for (const methods of ['{a:1}', '{a:[1]}', 'f(g(x))', '"},origin:*"']) {
+    const prefix = `cors({methods:${methods},`;
+    const wildcard = `${prefix}origin:'*'})`;
+    const restrictive = `${prefix}origin:'https://example.test'})`;
+    assert.deepEqual(matches(wildcard), ['web/wildcard-cors'], wildcard);
+    assert.deepEqual(matches(restrictive), [], restrictive);
+  }
+  assert.deepEqual(matches("cors({methods:{a:1}, credentials:true, origin:'*'})"), ['web/wildcard-cors']);
+  assert.deepEqual(matches("cors({methods:{origin:'*'},origin:'https://example.test'})"), []);
+  assert.deepEqual(matches("cors({methods:{a:{b:[1]}},origin:'*'})"), []);
+});

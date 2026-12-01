@@ -1,9 +1,23 @@
 const languages = ['javascript', 'typescript'];
 
-// Skip quoted strings and one level of grouped expressions in the payload.
+// Recognize at most two balanced delimiter levels within the payload or an
+// options property. Each token starts with a distinct character class.
+const quoted = /(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|`(?:\\.|[^`\\\r\n])*`)/.source;
+const flat = /[^()[\]{}"'`\r\n]/.source;
+const topLevel = /[^,()[\]{}"'`\r\n]/.source;
+
+function grouped(content) {
+  return String.raw`\(${content}\)|\[${content}\]|\{${content}\}`;
+}
+
+const inner = `(?:${quoted}|${flat})*`;
+const nested = `(?:${quoted}|${grouped(inner)}|${flat})*`;
+const topLevelTokens = `(?:${quoted}|${grouped(nested)}|${topLevel})*`;
+
 // Only inspect the second argument for a target origin.
-const postMessagePayload = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\([^()]*\)|\[[^\[\]]*\]|\{[^{}]*\}|[^,()[\]{}"'`])*/;
 const postMessageWildcard = /,\s*(?:["'`]\*["'`]\s*(?=[,)])|\{\s*["']?targetOrigin["']?\s*:\s*["'`]\*["'`])/;
+const wildcardCorsHeader = /["'\x60]access-control-allow-origin["'\x60]\s*[:,]\s*["'\x60]\*["'\x60]/;
+const wildcardCorsOptions = String.raw`\bcors\s*\(\s*\{(?:${topLevelTokens},)*\s*(?:origin|"origin"|'origin'|\x60origin\x60)\s*:\s*["'\x60]\*["'\x60]`;
 
 export default [
   {
@@ -27,7 +41,8 @@ export default [
     title: 'Shell command constructed with interpolation or concatenation',
     severity: 'high',
     languages,
-    pattern: /(?<![\w$])exec(?:Sync)?\s*\(\s*(?:`[^`]*\$\{|(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`]*`|[\w$.]+)\s*\+)/,
+    // Line patterns cannot resolve import aliases.
+    pattern: /(?<![\w$])(?<!\.\s*)(?:(?:child_process|cp)\s*\.\s*)?exec(?:Sync)?\s*\(\s*(?:`[^`]*\$\{|(?:"[^"\r\n]*"|'[^'\r\n]*'|`[^`]*`|[\w$.]+)\s*\+)/,
     advice: 'Use execFile or spawn with shell mode disabled and pass validated values as separate arguments.',
   },
   {
@@ -84,7 +99,7 @@ export default [
     severity: 'medium',
     languages,
     pattern: new RegExp(
-      /(?<![\w$])postMessage\s*\(/.source + postMessagePayload.source + postMessageWildcard.source,
+      /(?<![\w$])postMessage\s*\(/.source + topLevelTokens + postMessageWildcard.source,
     ),
     advice: 'Pass the intended recipient origin explicitly.',
   },
@@ -93,7 +108,7 @@ export default [
     title: 'Wildcard CORS origin',
     severity: 'medium',
     languages,
-    pattern: /["'`]access-control-allow-origin["'`]\s*[:,]\s*["'`]\*["'`]|\bcors\s*\(\s*\{[^}]*?\borigin["']?\s*:\s*["'`]\*["'`]/i,
+    pattern: new RegExp(wildcardCorsHeader.source + '|' + wildcardCorsOptions, 'i'),
     advice: 'Review whether the response should be public and use an explicit origin allowlist for restricted resources.',
   },
   {
