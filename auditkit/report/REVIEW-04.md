@@ -24,3 +24,5 @@ Target `report` in `kit-repair-04`. Evidence baseline `c110997affec351959a950f41
 A legacy numeric `byLanguage` bucket is interpreted as a line count, matching the shipped report fixture. Current buckets provide named counts. Current scanner caps are identified as current scanner limits because the landed coverage JSON does not carry cap values. Output resolves the parent directory and refuses symlinks at the output entry. A trusted output directory is assumed.
 
 Content identity across evidence sources remains **unverified**. The report does not verify hashes against files or establish which bytes the scanner evaluated. Scanner exclusions and skip configuration may limit the scope beyond the reported omissions. Excerpt masking does not inspect arbitrary text for secrets. Scope outside the report directory belongs to the corresponding targets. Tests do not certify security.
+
+Run note: the legacy suite is now run with `node --test --test-reporter=tap`, so its `# pass 12` summary no longer depends on the Node version's default reporter (Node 24 printed spec output and the check exited 1).

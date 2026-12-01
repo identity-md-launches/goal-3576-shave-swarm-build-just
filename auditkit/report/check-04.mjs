@@ -21,8 +21,8 @@ const empty = load('empty-findings');
 const manual = load('manual');
 const valid = { inventory: fixture('inventory'), findings: fixture('findings') };
 
-function run(script, args = [], expected = 0) {
-  const result = spawnSync(process.execPath, [script, ...args], {
+function run(script, args = [], expected = 0, nodeArgs = []) {
+  const result = spawnSync(process.execPath, [...nodeArgs, script, ...args], {
     cwd: root, env, timeout: 30_000, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024,
   });
   assert.ifError(result.error);
@@ -294,7 +294,7 @@ function largeReports() {
 }
 
 try {
-  const legacy = run(join(here, 'report.test.mjs'));
+  const legacy = run(join(here, 'report.test.mjs'), [], 0, ['--test', '--test-reporter=tap']);
   assert.match(legacy.stdout, /^# pass 12$/m);
   assert.match(legacy.stdout, /^# skipped 0$/m);
   console.log('ok - 12 legacy tests passed');
