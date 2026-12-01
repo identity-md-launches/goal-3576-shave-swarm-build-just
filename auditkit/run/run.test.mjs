@@ -37,9 +37,18 @@ test('runs inventory, scan, report in order with the right arguments', async () 
   const inv = path.join(out, 'inventory.json');
   const fnd = path.join(out, 'findings.json');
   const rep = path.join(out, 'AUDIT-REPORT.md');
-  assert.deepEqual(c[0].args, [project, '--out', inv, '--skip', 'vendor', '--skip', 'build']);
-  assert.deepEqual(c[1].args, [project, '--out', fnd, '--skip', 'vendor', '--skip', 'build', '--fail-on', 'medium']);
-  assert.deepEqual(c[2].args, ['--inventory', inv, '--findings', fnd, '--out', rep]);
+  // Stages write into a fresh staging folder inside out; files are published after all succeed.
+  const staging = path.dirname(c[0].args[2]);
+  assert.equal(path.dirname(staging), out);
+  assert.match(path.basename(staging), /^\.auditkit-run-staging-/);
+  const sInv = path.join(staging, 'inventory.json');
+  const sFnd = path.join(staging, 'findings.json');
+  const sRep = path.join(staging, 'AUDIT-REPORT.md');
+  assert.deepEqual(c[0].args, [project, '--out', sInv, '--skip', 'vendor', '--skip', 'build']);
+  assert.deepEqual(c[1].args, [project, '--out', sFnd, '--skip', 'vendor', '--skip', 'build', '--fail-on', 'medium']);
+  assert.deepEqual(c[2].args, ['--inventory', sInv, '--findings', sFnd, '--out', sRep]);
+  assert.ok(!existsSync(staging), 'staging folder removed');
+  assert.ok(existsSync(path.join(out, '.auditkit-run.json')), 'ownership marker written');
   for (const f of [inv, fnd, rep]) assert.ok(existsSync(f), f);
   assert.deepEqual(r.files, { inventory: inv, findings: fnd, report: rep });
 });
@@ -48,7 +57,11 @@ test('omits --fail-on and --skip when not given; default out is audit-out under 
   const { tmp, env, calls } = setup();
   const r = await run(project, { cwd: tmp, scripts, env, ...quiet });
   assert.equal(r.status, 0);
-  assert.deepEqual(calls()[1].args, [project, '--out', path.join(tmp, 'audit-out', 'findings.json')]);
+  const a = calls()[1].args;
+  assert.equal(a.length, 3);
+  assert.equal(a[0], project);
+  assert.equal(path.dirname(path.dirname(a[2])), path.join(tmp, 'audit-out'));
+  assert.equal(path.basename(a[2]), 'findings.json');
   assert.ok(existsSync(path.join(tmp, 'audit-out', 'AUDIT-REPORT.md')));
 });
 
@@ -119,7 +132,10 @@ test('parseArgs', () => {
   assert.deepEqual(parseArgs(['p']), { dir: 'p', out: 'audit-out', skip: [], failOn: undefined });
   assert.deepEqual(parseArgs(['--skip', 'a', 'p', '--out', 'o', '--skip=b', '--fail-on', 'high']),
     { dir: 'p', out: 'o', skip: ['a', 'b'], failOn: 'high' });
-  for (const bad of [[], ['p', 'q'], ['p', '--bogus'], ['p', '--out'], ['p', '--fail-on', 'x'], ['p', '--skip']]) {
+  assert.deepEqual(parseArgs(['--out', 'o', '--', '-dash']), { dir: '-dash', out: 'o', skip: [], failOn: undefined });
+  for (const bad of [[], ['p', 'q'], ['p', '--bogus'], ['p', '--out'], ['p', '--fail-on', 'x'], ['p', '--skip'],
+    ['p', '--out='], ['p', '--skip='], ['p', '--fail-on='], ['p', '--out', ''], ['p', '--out', '--skip', 'x'],
+    ['--', 'a', 'b'], ['-dash']]) {
     assert.throws(() => parseArgs(bad), UsageError, JSON.stringify(bad));
   }
 });
