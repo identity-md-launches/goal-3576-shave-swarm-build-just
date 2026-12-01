@@ -1,4 +1,5 @@
-import { readdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -10,6 +11,10 @@ const extensions = new Map([
   ['.ts', 'typescript'], ['.tsx', 'typescript'], ['.mts', 'typescript'], ['.cts', 'typescript'],
 ]);
 const languages = new Set([...extensions.values(), 'other']);
+// Resource caps (mitigations, not proofs of linear-time rule patterns).
+export const MAX_FILE_BYTES = 2097152;
+export const MAX_LINE_LENGTH = 4096;
+export const REDACTED = '[REDACTED]';
 
 function compare(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -116,6 +121,41 @@ function hasIgnore(line, ruleId, mode) {
   return false;
 }
 
+// Read at most limit bytes; return null when the file holds more (including a file that
+// grows while it is read). Never buffers more than limit + 1 bytes.
+async function readBounded(file, limit) {
+  const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    const buffer = Buffer.alloc(limit + 1);
+    let total = 0;
+    while (total < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, null);
+      if (bytesRead === 0) break;
+      total += bytesRead;
+    }
+    return total > limit ? null : buffer.subarray(0, total);
+  } finally {
+    await handle.close();
+  }
+}
+
+async function writeOutput(file, text) {
+  let existing;
+  try {
+    existing = await lstat(file);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  if (existing?.isSymbolicLink()) throw new Error(`refusing to write --out through a symbolic link: ${file}`);
+  const handle = await open(file,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | (constants.O_NOFOLLOW ?? 0), 0o644);
+  try {
+    await handle.writeFile(text);
+  } finally {
+    await handle.close();
+  }
+}
+
 async function canonicalPath(path) {
   const absolute = resolve(path);
   let ancestor = absolute;
@@ -157,38 +197,70 @@ export async function scan(dir, { rules = defaultRules, skip = [], exclude = [] 
   const summary = { high: 0, medium: 0, low: 0, info: 0 };
   const decoder = new TextDecoder('utf-8', { fatal: true });
 
+  const secretRules = packs.filter(rule => rule.id.startsWith('secrets/'));
+  const skipped = [];
+  let filesScanned = 0;
+  let complete = true;
+  const omit = (path, reason, line) => {
+    skipped.push(line === undefined ? { path, reason } : { path, reason, line });
+    if (reason !== 'no-applicable-rules') complete = false;
+  };
+
   for await (const path of walk(root, skippedNames, skippedPaths)) {
     if (excluded.has(await canonicalPath(resolve(root, path)))) continue;
     const language = extensions.get(extname(path).toLowerCase()) ?? 'other';
     const applicable = packs.filter(rule => rule.languages.includes('*') || rule.languages.includes(language));
-    const bytes = await readFile(resolve(root, path));
-    if (!applicable.length || bytes.includes(0)) continue;
+    if (!applicable.length) { omit(path, 'no-applicable-rules'); continue; }
+    const bytes = await readBounded(resolve(root, path), MAX_FILE_BYTES);
+    if (bytes === null) { omit(path, 'oversized'); continue; }
+    if (bytes.includes(0)) { omit(path, 'binary'); continue; }
 
     let content;
     try {
       content = decoder.decode(bytes);
     } catch {
+      omit(path, 'invalid-utf8');
       continue;
     }
 
     const lines = content.split(/\r\n|\n|\r/u);
     if (lines.at(-1) === '') lines.pop();
+    let evaluated = false;
     for (const [index, line] of lines.entries()) {
+      // Length is checked before any rule or ignore regex sees the line.
+      if (line.length > MAX_LINE_LENGTH) { omit(path, 'long-line', index + 1); continue; }
+      evaluated = true;
+      const previous = lines[index - 1] ?? '';
+      const previousEligible = previous.length <= MAX_LINE_LENGTH;
+      const hits = [];
       for (const rule of applicable) {
         if (rule.pattern.test(line) && !hasIgnore(line, rule.id, 'inline')
-          && !hasIgnore(lines[index - 1] ?? '', rule.id, 'standalone')) {
-          findings.push({
-            rule: rule.id, severity: rule.severity, title: rule.title, path,
-            line: index + 1, excerpt: line.trim().slice(0, 200), advice: rule.advice,
-          });
-          summary[rule.severity]++;
+          && !(previousEligible && hasIgnore(previous, rule.id, 'standalone'))) {
+          hits.push(rule);
         }
       }
+      if (!hits.length) continue;
+      // Mask the whole excerpt when any enabled secrets rule matches the original line,
+      // even when that secrets finding is itself suppressed or not applicable.
+      const secret = secretRules.some(rule => rule.pattern.test(line));
+      const excerpt = secret ? REDACTED : line.trim().slice(0, 200);
+      for (const rule of hits) {
+        findings.push({
+          rule: rule.id, severity: rule.severity, title: rule.title, path,
+          line: index + 1, excerpt, advice: rule.advice,
+        });
+        summary[rule.severity]++;
+      }
     }
+    if (evaluated) filesScanned++;
   }
 
   findings.sort((a, b) => compare(a.path, b.path) || a.line - b.line || compare(a.rule, b.rule));
-  return { schema: 'auditkit-findings@1', root, findings, summary };
+  skipped.sort((a, b) => compare(a.path, b.path) || (a.line ?? 0) - (b.line ?? 0));
+  return {
+    schema: 'auditkit-findings@1', root, findings, summary,
+    coverage: { complete, filesScanned, rulesLoaded: packs.length, skipped },
+  };
 }
 
 async function main(args) {
@@ -218,8 +290,13 @@ async function main(args) {
   if (options.out) options.exclude = [options.out];
   const document = await scan(dir, options);
   const output = JSON.stringify(document, null, 2) + '\n';
-  if (options.out) await writeFile(options.out, output);
+  if (options.out) await writeOutput(options.out, output);
   else process.stdout.write(output);
+  if (!document.coverage.complete) {
+    const omitted = document.coverage.skipped.filter(item => item.reason !== 'no-applicable-rules');
+    const reasons = [...new Set(omitted.map(item => item.reason))].sort().join(', ');
+    console.error(`scan: warning: incomplete coverage, ${omitted.length} omission(s) (${reasons}); see coverage.skipped`);
+  }
 
   if (threshold && severities.slice(0, severities.indexOf(threshold) + 1)
     .some(severity => document.summary[severity] > 0)) return 1;
