@@ -10,7 +10,7 @@ import { report, renderReport, escapeMarkdown } from './report.mjs';
 const here = dirname(fileURLToPath(import.meta.url));
 const fx = (n) => join(here, 'fixtures', n);
 const script = join(here, 'report.mjs');
-const run = (args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+const run = (args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', timeout: 10_000 });
 const load = (n) => JSON.parse(readFileSync(fx(n), 'utf8'));
 
 test('report exports a function named report', () => {
@@ -20,7 +20,7 @@ test('report exports a function named report', () => {
 test('renders what was audited, counts and each finding', () => {
   const md = renderReport(load('inventory.json'), load('findings.json'));
   assert.match(md, /^# Audit report/);
-  assert.match(md, /- Root: sample/);
+  assert.match(md, /- Inventory root: sample/);
   assert.match(md, /0123456789abcdef0123456789abcdef01234567/);
   assert.match(md, /- Files: 5/);
   assert.match(md, /- Lines: 256/);
@@ -61,7 +61,7 @@ test('excerpts are escaped', () => {
 });
 
 test('escapeMarkdown keeps text on one line and escapes punctuation', () => {
-  assert.equal(escapeMarkdown('a\nb'), 'a b');
+  assert.equal(escapeMarkdown('a\nb'), 'a\\[U\\+000A\\]b');
   assert.equal(escapeMarkdown('*x*'), '\\*x\\*');
   assert.equal(escapeMarkdown('a\\b'), 'a\\\\b');
   assert.equal(escapeMarkdown('<script>'), '&lt;script&gt;');
@@ -70,7 +70,7 @@ test('escapeMarkdown keeps text on one line and escapes punctuation', () => {
 
 test('no findings: says so and that an empty scan is not a clean audit', () => {
   const md = renderReport(load('inventory.json'), load('empty-findings.json'));
-  assert.match(md, /no findings/i);
+  assert.match(md, /scan emitted zero findings/i);
   assert.match(md, /An empty scan is not a clean audit/);
   assert.match(md, /\| \*\*Total\*\* \| \*\*0\*\* \|/);
 });
@@ -84,7 +84,7 @@ test('--manual adds the reviewer findings section', () => {
 
 test('null revision is reported as none', () => {
   const inv = { ...load('inventory.json'), revision: null };
-  assert.match(renderReport(inv, load('findings.json')), /- Revision: none/);
+  assert.match(renderReport(inv, load('findings.json')), /- Inventory revision: none/);
 });
 
 test('CLI writes to stdout with exit 0', () => {
