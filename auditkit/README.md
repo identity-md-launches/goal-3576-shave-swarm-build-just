@@ -1,316 +1,341 @@
 # auditkit
 
-auditkit is a small set of Node.js tools you run over a project folder. It produces a
-**first-pass audit report**. It does two things:
+auditkit inventories a working tree, scans it with line patterns and turns the evidence
+into a first-pass Markdown report. A pattern hit is a lead for human review. Rule
+severities are assigned by the pack authors. An empty scan is not a clean audit.
 
-1. **First-pass screen.** It lists every file in the project (the *inventory*) and checks
-   each line against pattern rules (the *scan*). The result is a list of places a reviewer
-   should look at first.
-2. **Review procedure.** It gives a fixed order of work (`auditkit/TARGET.md`, then the
-   tools, then `auditkit/CHECKLIST.md`). It also gives a way for a human reviewer to add their
-   own findings (`--manual`), so the final report holds the screen and the reviewer's
-   judgement side by side.
+Use Node.js 20 or later. The built-in kit uses the Node.js standard library, requires
+no install step and makes no network requests. Inventory can use Git when available.
+From the repository root, run `node auditkit/docs/check-04.mjs` to check the examples.
 
-## What auditkit is not
+## Commands and CI
 
-auditkit is **not a reviewer's judgement** and it is not an audit.
+Run these commands from the directory containing `auditkit/`, or invoke the scripts
+by absolute path from another working directory. Relative arguments resolve from
+the working directory.
 
-- The rules are regular expressions tried one line at a time. They do not understand
-  control flow, types, inheritance, deployment or economics. A finding means "look here".
-  It does not mean "this is a bug".
-- If the scan reports nothing, that does **not** mean the code is safe. Most serious
-  defects (logic errors, broken access-control design, oracle and pricing problems,
-  upgrade mistakes) do not match any line pattern.
-- Severities on rule findings are the severities the rule author chose. They are not an
-  assessment of this project. Only a reviewer can confirm a finding, dismiss it or
-  re-grade it.
-- A report produced only by the screen should never be presented as an audit.
-
-## Requirements
-
-- Node.js 20 or later.
-- Nothing else. The kit uses only the Node.js standard library (ES modules, `.mjs`). It has no
-  `package.json`, needs no install step and makes no network requests.
-
-Run the tests with:
-
-```sh
-cd auditkit && node --test
+```text
+node auditkit/inventory/inventory.mjs <dir> [--out file] [--skip name-or-path]...
+node auditkit/scan/scan.mjs <dir> [--out file] [--skip name-or-path]... [--rules folder] [--fail-on severity]
+node auditkit/report/report.mjs --inventory file --findings file [--manual file] [--out file]
+node auditkit/run/run.mjs <dir> [--out folder] [--skip name-or-path]... [--fail-on severity]
 ```
 
-## Commands
+| Stage | No `--out` | 0 | 1 | 2 |
+|---|---|---|---|---|
+| Inventory | JSON on stdout | Inventory produced | — | Usage or input/output error |
+| Scan | JSON on stdout | Scan produced and gate did not trigger | Scan produced and gate triggered | Usage, pack, or input/output error |
+| Report | Markdown on stdout | Report produced | — | Usage, invalid or unreadable evidence, or write error |
+| Run | Files in `cwd/audit-out`, empty stdout | Stages completed and gate did not trigger | Stages completed and gate triggered | Usage, output refusal, or execution failure |
 
-Every command is run as `node auditkit/<name>/<name>.mjs` from the folder that contains
-`auditkit/`. Each command writes to standard output unless you pass `--out`. Each module
-also exports a function with the same name as the command (`inventory`, `scan`, `report`,
-`run`), so you can call it from another script.
+Inventory and run accept `--option=value` and `--` before a dash-prefixed directory.
+Report accepts `--option=value`. Scan takes the directory first and separate flag
+and value arguments. Pass custom rules to scan, and manual findings to report.
 
-### Exit status (all commands)
+Only scan and run accept `--fail-on`. Severity order is `high`, `medium`, `low`,
+`info`. For example, `--fail-on medium` returns 1 for any emitted high or medium finding.
+The gate uses scan counts **after suppression**. Manual findings, review dispositions and
+coverage omissions do not affect it. CI can collect the artifacts on status 1.
 
-| Status | Meaning |
+The corresponding module exports are stage-specific. `inventory(dir, options)` is
+synchronous, returns the document and can write it via `options.out`. Its failures
+throw. `await scan(dir, {rules, skip, exclude})` returns the document and can reject.
+Scan's CLI handles output and gating. `report(argvOrOptions)` returns
+`{code, markdown?, error?}`, and `renderReport(inventory, findings, manual?)` returns
+Markdown or throws on invalid records. `await run(dir, options)` launches stages and
+returns `{status, stages, files, error?}`. See the modules for supported arguments.
+The example check exercises the CLIs and report validators.
+
+## Run and output ownership
+
+For a project with `src/Vault.sol` containing the one line below, followed by a newline:
+
+```solidity example-source
+require(tx.origin == owner);
+```
+
+```sh
+node auditkit/run/run.mjs ./project --fail-on high
+```
+
+This example exits 1 with empty stdout and publishes `inventory.json`, `findings.json`,
+`AUDIT-REPORT.md` and `.auditkit-run.json` in `./audit-out` relative to the invocation
+directory. Without the gate, the same example exits 0.
+
+The runner stages all three outputs in a fresh directory under the output folder.
+It rechecks ownership before publication. A reserved output can be replaced only
+when it is regular and its SHA-256 matches an entry in the regular
+`auditkit-run-output@1` marker. Edited or unowned reserved files are refused. Choose
+a different folder or move the conflicting files. The runner refuses an output
+directory equal to the audited root, a linked output directory or linked path
+component except the working directory or its ancestors, and linked or nonregular
+reserved destinations.
+
+A stage failure leaves prior outputs in place. On SIGINT/SIGTERM before publication,
+the CLI forwards the signal to the active stage, waits for it, cleans staging and
+returns 2. Publication uses individual renames. During publication the marker covers
+both old and new hashes so a later run can replace a partly published set. A hard
+kill can leave staging behind. Use one runner per output folder. The checks and
+renames do not protect against concurrent path changes.
+
+Standalone inventory and report refuse final output symlinks and replace their
+output via a rename. Inventory can create missing parent directories. Scan refuses a
+final output symlink and writes directly, so a failed scan write can leave partial
+output. Scan and report require an existing output parent. Inventory and scan each
+exclude their own output when it is inside the target, including aliases through
+parent directories. Put separate stage artifacts outside the walked target when possible.
+
+## Walk, skips and coverage
+
+Both walks descend into directories and include regular files. Symlink entries and
+special entries such as pipes, sockets and devices are omitted. Directory names
+`.git`, `node_modules` and `auditkit` are skipped at any depth. Repeat `--skip` for
+additional directories. An ordinary name such as `vendor` or `vendor/` skips every
+directory of that name. A normalized nested path such as `packages/app/vendor`
+selects that subtree relative to the root. Matching is literal and case-sensitive,
+with no globs. Skip options apply to directories, so a file of the same name remains
+eligible.
+
+Both stages convert backslashes to slashes in skip arguments. Inventory strips trailing
+slashes, ignores the resulting empty string or `.`, and treats any remaining value
+containing a slash as a path after stripping leading `./` prefixes. Other values
+match directory names. Interior and leading slashes are otherwise preserved.
+Scan removes empty and `.` components anywhere, ignores an empty result, and selects
+by name if only one component remains. Neither stage resolves `..` in skip values.
+Use relative selectors. In particular, inventory interprets `./generated` as
+root-relative and scan treats it like a bare name. The runner forwards
+`./<relative-output-path>` to both stages for in-target output. Nested output is
+excluded by path. With top-level output, scan may also skip same-named nested
+directories that inventory includes. Use an external output folder when that matters.
+
+Language classification is case-insensitive by extension.
+
+| Language | Extensions |
 |---|---|
-| `0` | Success. |
-| `1` | A finding is at or above the `--fail-on` severity. |
-| `2` | Wrong usage (unknown or missing arguments) or input that cannot be read. |
+| solidity | `.sol` |
+| javascript | `.js`, `.mjs`, `.cjs`, `.jsx` |
+| typescript | `.ts`, `.tsx`, `.mts`, `.cts` |
+| other | All remaining extensions |
 
-Severities from highest to lowest are `high`, `medium`, `low`, `info`. For example,
-`--fail-on medium` exits with `1` if there is any `medium` or `high` finding.
+The producers emit absolute roots and slash-delimited root-relative file paths. A
+literal backslash can occur in a POSIX filename. Inventory rejects invalid UTF-8
+filenames. It hashes raw bytes and counts LF, CRLF and CR as line breaks, with one
+line for an unterminated tail. NUL-containing files and files over 2,097,152 bytes
+are still hashed, with role `other` and zero lines. Invalid UTF-8 content without
+NUL within the cap can still have inventory lines counted from bytes.
 
-### How files are walked and classified
+Scan counts the same newline forms. For files with applicable rules it checks the
+2,097,152-byte cap, NUL and strict UTF-8 before evaluating lines. Lines over 4,096
+UTF-16 code units are skipped, including for suppression, and later eligible lines
+are still evaluated at their original coordinates. The caps limit work but cannot
+guarantee fast regex evaluation. Coverage records `oversized`, `binary`,
+`invalid-utf8`, `long-line` (with line number) and `no-applicable-rules`. All but
+`no-applicable-rules` set `complete: false` and trigger a CLI warning. Files with
+at least one evaluated line count toward `filesScanned`. Configured exclusions and
+nonregular walk entries are outside this accounting. Read errors can fail the stage.
 
-- Folders named `.git`, `node_modules` and `auditkit` are always skipped. So is every folder
-  named by a `--skip` option. Repeat `--skip` to skip more than one name, for example
-  `--skip lib --skip out`.
-- The language comes from the file extension:
+## Inventory and scan JSON
 
-  | Language | Extensions |
-  |---|---|
-  | `solidity` | `.sol` |
-  | `javascript` | `.js` `.mjs` `.cjs` `.jsx` |
-  | `typescript` | `.ts` `.tsx` |
-  | `other` | everything else |
+The following complete documents show the one-line sample with an illustrative
+absolute root and no applicable Git HEAD. Inventory rows are sorted by path.
+Roles are `source`, `test`, `config`, `doc` or `other`.
 
-- Every path in the JSON output is relative to the audited folder, uses forward slashes and
-  is sorted.
-
-### inventory
-
-```
-node auditkit/inventory/inventory.mjs <dir> [--out file] [--skip name]
-```
-
-This lists every file the walk reaches. Example:
-
-```sh
-node auditkit/inventory/inventory.mjs ../my-project --skip lib --out inventory.json
-```
-
-Output (`auditkit-inventory@1`):
-
-```json
+```json inventory
 {
   "schema": "auditkit-inventory@1",
-  "root": "../my-project",
-  "revision": "3f1c2e0d9a...",
+  "root": "/example/project",
+  "revision": null,
+  "provenance": { "kind": "working-tree", "verified": false },
   "files": [
     {
       "path": "src/Vault.sol",
       "language": "solidity",
       "role": "source",
-      "lines": 212,
-      "bytes": 7431,
-      "sha256": "9b1d...e4"
+      "lines": 1,
+      "bytes": 29,
+      "sha256": "f5ea03d581f2bdfe157cbb83a2f2bad19a1d3e60bd38ffaa43ea3e71dfbe60e1"
     }
   ],
   "totals": {
     "files": 1,
-    "lines": 212,
-    "byLanguage": { "solidity": 1 }
+    "lines": 1,
+    "byLanguage": {
+      "solidity": { "files": 1, "lines": 1 },
+      "javascript": { "files": 0, "lines": 0 },
+      "typescript": { "files": 0, "lines": 0 },
+      "other": { "files": 0, "lines": 0 }
+    }
   }
 }
 ```
 
-- `role` is one of `source`, `test`, `config`, `doc` or `other`.
-- `revision` is the Git commit of the audited folder. It is `null` when the folder is not
-  in a Git repository.
-- `sha256` lets you show later that the report describes exactly these bytes.
+`revision` is an inventory-only Git HEAD reference when available for the folder
+(40 or 64 hex digits), otherwise null. Inventory hashes describe bytes read from
+the working tree, which can include dirty and untracked files. Scan emits no
+revision or per-file hashes. Even matching roots and counts leave snapshot identity
+unverified.
 
-The example values are only examples. The tool decides the exact form of `root` and the
-contents of `byLanguage`.
-
-### scan
-
-```
-node auditkit/scan/scan.mjs <dir> [--out file] [--skip name] [--rules folder] [--fail-on severity]
-```
-
-This checks every walked file against the rule packs. By default the packs come from
-`auditkit/rules/`. Use `--rules` to point at another folder of packs. Example:
-
-```sh
-node auditkit/scan/scan.mjs ../my-project --skip lib --out findings.json --fail-on high
-echo $?   # 1 if any high finding was reported
-```
-
-Output (`auditkit-findings@1`):
-
-```json
+```json findings
 {
   "schema": "auditkit-findings@1",
-  "root": "../my-project",
+  "root": "/example/project",
   "findings": [
     {
-      "rule": "solidity/tx-origin",
+      "rule": "solidity/tx-origin-auth",
       "severity": "high",
-      "title": "tx.origin used",
+      "title": "tx.origin used in an authorization check",
       "path": "src/Vault.sol",
-      "line": 48,
+      "line": 1,
       "excerpt": "require(tx.origin == owner);",
-      "advice": "Authorise with msg.sender; tx.origin can be relayed through a malicious contract."
+      "advice": "Authorize with msg.sender. tx.origin is the original signer, so any contract the user calls can act as them (phishing)."
     }
   ],
-  "summary": { "high": 1, "medium": 0, "low": 0, "info": 0 }
+  "summary": { "high": 1, "medium": 0, "low": 0, "info": 0 },
+  "coverage": { "complete": true, "filesScanned": 1, "rulesLoaded": 36, "skipped": [] }
 }
 ```
 
-- Findings are sorted by `path`, then `line`, then `rule`.
-- `excerpt` is the matched line with surrounding spaces removed. It is at most 200
-  characters long.
-- `summary` counts the findings at each severity.
+Findings sort by path, line and rule. Excerpts are trimmed and limited to 200
+UTF-16 code units unless masked. When any loaded `secrets/*` rule matches a line,
+scan uses `[REDACTED]` for every emitted finding on it, even if the secret hit
+itself was suppressed. Report also masks excerpts on `secrets/*` records in scan
+and manual input. Unrecognized values, names, paths, titles, advice and other free
+text can still expose secrets. Treat findings JSON and reports as sensitive.
 
-The rule id in this example shows the form of a finding only. Look in `auditkit/rules/` for
-the rules that are actually shipped.
+## Rule packs and suppression
 
-### report
+Scan loads default packs from `auditkit/rules/`. A custom `--rules folder` replaces
+the default set and imports trusted JavaScript in the scanner process. Packs can
+execute code with that process's privileges. The loader looks at immediate entries
+in sorted name order. It loads regular lowercase-extension `.mjs` files except
+`*.test.mjs`, rejects regular `.MJS` entries and rejects symlinks with either of
+those extensions, even linked test modules. Other extension spellings and
+subdirectories are ignored. An empty array is allowed in one pack, but zero rules
+across the directory fails with status 2. Import and validation failures also exit 2.
 
-```
-node auditkit/report/report.mjs --inventory file --findings file [--manual file] [--out file]
-```
+Save this example as `example.mjs` in a dedicated pack folder. In the one-line
+example project, this pack emits no findings and `--fail-on high` exits 0.
 
-This combines an inventory, the scan findings and, if you give one, a reviewer's manual
-findings file into one report. Example:
-
-```sh
-node auditkit/report/report.mjs \
-  --inventory inventory.json \
-  --findings findings.json \
-  --manual review/manual-findings.json \
-  --out REPORT.md
-```
-
-If an input file is missing or is not valid JSON of the expected schema, the command exits
-with `2`.
-
-### run
-
-```
-node auditkit/run/run.mjs <dir> [--out folder] [--skip name] [--fail-on severity]
-```
-
-This runs inventory, scan and report in one step. `--out` names a **folder** (not a file),
-and the outputs of the steps are written into it. Without `--out` the result goes to
-standard output. Example:
-
-```sh
-node auditkit/run/run.mjs ../my-project --skip lib --out audit-out --fail-on medium
-```
-
-`--fail-on` works as it does for `scan`. You can use `run` in CI to stop a build that has
-unreviewed findings at or above a chosen severity.
-
-## Adding a rule pack
-
-A rule pack is one file, `auditkit/rules/<pack>.mjs`. Its default export is an array of
-rules:
-
-```js
-// auditkit/rules/myproject.mjs
+```js custom-pack
 export default [
   {
-    id: 'myproject/unchecked-call',      // "<pack>/<name>"; <pack> is the file name
-    title: 'Low-level call result ignored',
-    severity: 'medium',                  // high | medium | low | info
-    languages: ['solidity'],             // language names from the table above, or ['*']
-    pattern: /\.call\{?.*\(.*\);\s*$/,   // RegExp, NO g or y flag; tried line by line
-    advice: 'Check the returned success flag, or use a wrapper that reverts on failure.',
+    id: 'example/review-marker',
+    title: 'Review marker',
+    severity: 'info',
+    languages: ['*'],
+    pattern: /REVIEW_MARKER/,
+    advice: 'Check the review notes for this marker.',
   },
 ];
 ```
 
-Follow these rules when you write a pack:
+Each pack exports a default array. IDs are unique, begin with the case-sensitive
+basename without `.mjs` plus `/`, and end with one nonempty slash-free token without
+whitespace. Title and advice must be nonblank strings. Severity uses one of the
+four lowercase levels. Languages are a nonempty array of supported language names
+or exactly `['*']`. The pattern is a RegExp without `g` or `y`, tested per line.
 
-- `id` must start with the pack's file name and a slash. For example, every rule in
-  `rules/myproject.mjs` has an id that starts with `myproject/`.
-- `languages` uses only `solidity`, `javascript`, `typescript` and `other`, or `["*"]` for
-  all files.
-- `pattern` must not use the `g` or `y` flag. Those flags make a RegExp keep state between
-  lines, so it would silently miss matches. The pattern is tried against one line at a
-  time, so it cannot match across lines.
-- Keep the advice short and actionable. It is copied into every finding.
+Use a directive whose comment text starts with `auditkit-ignore` after optional
+whitespace. Put whitespace before the exact rule ID. After the ID, a
+whitespace-separated reason is optional. Review each directive and record a reason.
 
-To test a pack, put sample source files in a folder named `fixtures` (for example
-`auditkit/rules/fixtures/myproject/`). Then add a `*.test.mjs` file next to the code that
-scans the sample files and checks the findings it expects. Sample files must not be named
-`*.test.*` or `test*`, so that `node --test` does not try to run them. To use packs that
-are not in `auditkit/rules/`, pass their folder with `--rules`.
+```solidity suppression
+// auditkit-ignore solidity/tx-origin-auth -- fixture exercises standalone suppression
+require(tx.origin == owner);
 
-## Silencing one line
-
-To stop a rule from reporting a line, write `auditkit-ignore` and the rule's id on that
-line, or on the line just above it:
-
-```solidity
-// auditkit-ignore solidity/tx-origin -- only used in the emergency pause path, reviewed 2026-11
-require(tx.origin == guardian);
-
-require(tx.origin == guardian); // auditkit-ignore solidity/tx-origin
+require(tx.origin == owner); // auditkit-ignore solidity/tx-origin-auth -- fixture exercises inline suppression
 ```
 
-- The comment silences only the rule it names, and only on that line (or the line under
-  the comment). Other rules on the same line are still reported.
-- Always add a reason. A reviewer should check every `auditkit-ignore` in the project,
-  because it hides the screen's output from the report. To list them all:
-  `grep -rn auditkit-ignore <dir>`.
+Scanning this replacement content with `--fail-on high` emits zero findings and
+returns 0. A comment after non-whitespace on the same line applies to that line.
+A standalone directive with only whitespace outside the comment applies only to
+the immediately following line. Blank lines count, and an inline directive does
+not carry forward. The parser recognizes `//`, `#`, `/* … */` and `<!-- … -->`
+on a single line and skips comment markers inside single, double and backtick
+quotes on that line. It tracks no multiline lexical state. Pack regexes still
+evaluate the source line as written.
 
-## Writing your own findings (`--manual`)
+The shipped patterns use conservative, bounded heuristics. Solidity checks can miss
+Yul delegatecalls, cast or reordered value-call options, deep argument nesting and
+multiline forms. Single-line comment guards, intentional EOA checks, pragma ranges
+and encodePacked comma detection can misclassify code. Web checks can match inert
+comments, strings and namespace URIs, and can miss indirect or bracket calls,
+receiver aliases, reordered approval options and some random token variable names.
+Secrets checks look for selected names and shapes, including quoted password, API
+key and token assignments, 64-hex key assignments, selected PEM headers and
+credential-bearing URLs. Bare `key` assignments or quoted placeholders can flag
+benign values. Typed, unquoted or template assignments, provider-specific tokens,
+Bearer headers and PGP armor can escape detection. See the [Solidity ledger](rules/solidity-REVIEW-04.md),
+[web ledger](rules/web-REVIEW-04.md) and [secrets ledger](rules/secrets-REVIEW-04.md)
+for individual cases.
 
-The screen cannot find most real issues, so a reviewer records what they find by hand in
-a findings JSON file. This file uses the **same schema as the scan output**,
-`auditkit-findings@1`. Pass it to `report` with `--manual`:
+## Report and manual findings
 
-```json
+```sh
+node auditkit/report/report.mjs --inventory audit-out/inventory.json \
+  --findings audit-out/findings.json --manual manual.json --out REVIEW.md
+```
+
+Inventory must be an object with schema `auditkit-inventory@1` and a `files` array.
+Each record needs a unique nonempty relative path without empty, dot or dot-dot
+segments, NUL, a drive-absolute prefix or UNC prefix. `lines` and `bytes` are
+nonnegative safe integers. Optional `language`, `role` and `sha256` fields must
+be strings. Report accepts the hash as metadata without checking its format or
+comparing it to source files.
+
+Scan input needs schema `auditkit-findings@1` and a `findings` array of objects.
+Every scan record needs nonempty string `path`, `rule` and `severity`, string
+`title`, `excerpt` and `advice`, and a positive safe integer `line`.
+Optional `column` must also be a positive safe integer. Scan finding paths are
+checked as strings. If supplied, scan `coverage` needs a boolean `complete`,
+nonnegative safe-integer `filesScanned` and `rulesLoaded`, and a `skipped` array
+with relative paths, nonempty string reasons and optional positive safe-integer
+line numbers. Older evidence without coverage renders as coverage unavailable.
+
+A manual document is an object containing a `findings` array of objects. Its schema
+is optional and, if present, must be `auditkit-findings@1`. Record fields are
+optional, with string checks for supplied text and positive safe-integer checks
+for supplied coordinates. For review work, use a unique `manual/<name>` ID, a
+path from the inventory, a one-based line and the reviewer's assessed severity.
+This minimal manual example leaves severity for the reviewer and renders one
+Unrated finding.
+
+```json manual
 {
-  "schema": "auditkit-findings@1",
-  "root": "../my-project",
   "findings": [
     {
-      "rule": "manual/withdraw-reentrancy",
-      "severity": "high",
-      "title": "withdraw() sends ETH before updating the balance",
+      "rule": "manual/authorization-review",
+      "title": "Review the authorization assumption",
       "path": "src/Vault.sol",
-      "line": 131,
-      "excerpt": "(bool ok, ) = msg.sender.call{value: amount}(\"\");",
-      "advice": "Update balances[msg.sender] before the external call (checks-effects-interactions) or add a reentrancy guard."
+      "line": 1,
+      "advice": "Confirm the caller and asset assumptions with the owner."
     }
-  ],
-  "summary": { "high": 1, "medium": 0, "low": 0, "info": 0 }
+  ]
 }
 ```
 
-Guidance for manual findings:
+The report matches known severities case-insensitively and groups unknown values
+and omitted manual severities under Unrated. Manual and scan findings are shown
+in separate sections. Input shape failures exit 2. Optional root metadata must
+be a nonempty string, and optional revision metadata may be null or a nonempty
+string. The report displays the supplied metadata separately and flags differing
+supplied roots or revisions. Paths absent from inventory are flagged in the
+finding list. Aggregates are recomputed from records and invalid or inconsistent
+supplied counts produce evidence warnings. These diagnostics still permit status
+0. Scan and manual summaries and inventory totals may be omitted. For supplied
+inventory language buckets, legacy numeric values are compared as line counts.
+The report labels scan snapshot identity unverified.
 
-- `rule`: use a `manual/<short-name>` id so that manual findings cannot be mixed up with
-  rule findings, and keep each name unique.
-- `severity`: one of `high`, `medium`, `low`, `info`. This is your own judgement.
-- `path`: relative to the audited folder, with forward slashes, exactly as it appears in
-  the inventory.
-- `line`: the line the issue is anchored on, counting from 1.
-- `excerpt`: the trimmed source line, at most 200 characters.
-- `advice`: the fix you recommend, or the question for the project's authors.
-- Sort `findings` by `path`, then `line`, then `rule`. Make `summary` match the counts.
-- Write the impact and the steps to reproduce in `title` and `advice`. Put longer
-  write-ups in your own notes and refer to them there.
-- If a scan finding is a false positive, do not delete it from `findings.json`. Record your
-  decision in your review notes, or silence the line with a reasoned `auditkit-ignore`.
+## Review process
 
-## After launch
+1. Fill in the owner's TODOs in [TARGET.md](TARGET.md), including exact source,
+   revision, scope, trust assumptions and assets at risk.
+2. Run the kit on the selected working tree. Verify the intended bytes and
+   exclusions independently of the inventory HEAD reference. Inspect coverage
+   and review suppression decisions.
+3. Work through [CHECKLIST.md](CHECKLIST.md). Confirm or dismiss pattern leads
+   in review notes and enter independent findings through `report --manual`.
 
-Once the kit is in your repository, take these steps in order:
-
-1. **Fill in `auditkit/TARGET.md`.** Record what is being audited: the source location,
-   the exact commit, what the code is meant to do, who is trusted, and what is at risk.
-   The other steps depend on this record. Without it, a report cannot say what it covers.
-2. **Run the kit over your project:**
-
-   ```sh
-   node auditkit/run/run.mjs <your-project-dir> --skip lib --out audit-out --fail-on high
-   ```
-
-   Check that the inventory `revision` matches the commit in `TARGET.md`. Check that
-   `files` covers everything in scope. Use `--skip` to leave out vendored code.
-3. **Work through `auditkit/CHECKLIST.md`.** Go through it item by item. Confirm or dismiss
-   each scan finding. Write down what you find yourself as a `--manual` findings file, then
-   produce the final report again with `report --manual`.
-
-The report is complete only after step 3. The output of step 2 alone is a screen and not
-an audit.
+Logic, cross-call access control, deployment assumptions and economics still need
+review. The owner's separate product source has not been identified and remains
+unaudited. The example tests do not certify security.
